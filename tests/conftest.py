@@ -141,7 +141,7 @@ class Snapshot[A: (np.ndarray, Tensor)]:
                 if key not in expected_data:
                     raise AssertionError(f"Key '{key}' not found in snapshot for {test_name}")
                 assert actual[key] == expected_data[key], (
-                    f"Data for key '{key}' does not match snapshot for {test_name}"
+                    f"Data for key '{key}' does not match snapshot for {test_name}, acatual: {actual[key]}, expected: {expected_data[key]}"
                 )
         else:
             assert actual == expected_data, f"Data does not match snapshot for {test_name}"
