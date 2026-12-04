@@ -2,6 +2,7 @@ import os
 import regex as re
 from typing import BinaryIO
 from concurrent.futures import ProcessPoolExecutor
+from multiprocessing import Pool
 
 PRE_TOKEN_REGEX = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
 
@@ -87,9 +88,9 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]):
     num_processes = os.cpu_count()
     ## Usage
     with open(input_path, "rb") as f:
-        # num_processes = 4
+        num_chunks = num_processes * 4
         print(num_processes)
-        boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
+        boundaries = find_chunk_boundaries(f, num_chunks, b"<|endoftext|>")
 
         word_frequencies = {}
         results = []
@@ -97,23 +98,26 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]):
         # Get pieces of the file between the boundaries and pretokenize them
         for start, end in zip(boundaries[:-1], boundaries[1:]):
             f.seek(start)
-            # chunks.append(f.read(end - start).decode("utf-8", errors="ignore"))
-            chunk = f.read(end - start).decode("utf-8", errors="ignore")
-            pieces = chunk.split("<|endoftext|>")
+            chunks.append(f.read(end - start).decode("utf-8", errors="ignore"))
+            # chunk = f.read(end - start).decode("utf-8", errors="ignore")
+            # pieces = chunk.split("<|endoftext|>")
 
         # with ProcessPoolExecutor(max_workers=num_processes) as executor:
         #     args = [(chunk, special_tokens) for chunk in chunks]
         #     results = list(executor.map(pretokenize_chunk_wrapper, args))
-            for piece in pieces:
-                 # word_frequencies = pretokenize_chunk(piece)
-                 for match in re.finditer(PRE_TOKEN_REGEX, piece):
-                     word = match.group()
-                     word_bytes = tuple(word.encode("utf-8"))
-                     word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
+        with Pool(num_processes) as pool:
+            args = [(chunk, special_tokens) for chunk in chunks]
+            results = list(pool.map(pretokenize_chunk_wrapper, args))
+            # for piece in pieces:
+            #      # word_frequencies = pretokenize_chunk(piece)
+            #      for match in re.finditer(PRE_TOKEN_REGEX, piece):
+            #          word = match.group()
+            #          word_bytes = tuple(word.encode("utf-8"))
+            #          word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
 
-        # for result in results:
-        #     for word_bytes, freq in result.items():
-        #         word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + freq
+        for result in results:
+            for word_bytes, freq in result.items():
+                word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + freq
 
         vocab, merges = train_bpe_tokenizer(word_frequencies, vocab_size, special_tokens)
 
@@ -173,7 +177,7 @@ def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[
 if __name__ == "__main__":
     input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-train.txt"
     #input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-valid.txt"
-    # input_path = "/home/hwl/cs336/assignment1-basics/tests/fixtures/corpus.en"
+    #input_path = "/home/hwl/cs336/assignment1-basics/tests/fixtures/corpus.en"
     vocab_size = 1000
     special_tokens = ["<|endoftext|>"]
 
