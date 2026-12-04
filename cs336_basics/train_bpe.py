@@ -1,6 +1,7 @@
 import os
-import regex
+import regex as re
 from typing import BinaryIO
+from concurrent.futures import ProcessPoolExecutor
 
 PRE_TOKEN_REGEX = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
 
@@ -52,94 +53,84 @@ def find_chunk_boundaries(
     return sorted(set(chunk_boundaries))
 
 
-def pretokenize_chunk(chunk: str, word_frequencies: dict[tuple[bytes], int]):
-    for match in regex.finditer(PRE_TOKEN_REGEX, chunk):
-        word = match.group()
-        word_bytes = tuple(word.encode("utf-8"))
-        word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
+def pretokenize_chunk(chunk: str, special_tokens: list[str]):
+    word_frequencies = {}
+
+    if special_tokens:
+        pattern = r"(" + "|".join(re.escape(token) for token in special_tokens) + r")"
+        pieces = re.split(pattern, chunk)
+    else:
+        pieces = [chunk]
+    # filter out empty strings from the pieces
+    pieces = [token for token in pieces if token]
+
+    # Pretokenize: split corpus into "words" using regex
+    for piece in pieces:
+        if piece in special_tokens:
+            continue
+
+        for match in re.finditer(PRE_TOKEN_REGEX, piece):
+            word = match.group()
+            word_bytes = tuple(word.encode("utf-8"))
+            word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
 
     return word_frequencies
 
-def train_bpe(input_path:str, vocab_size:int, special_tokens:list[str]):
-    vocab = {idx: bytes([idx]) for idx in range(256)}
-    merges = []
-    word_frequencies = {}
+
+def pretokenize_chunk_wrapper(args):
+    chunk, special_tokens = args
+    return pretokenize_chunk(chunk, special_tokens)
+
+
+def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]):
+
+    num_processes = os.cpu_count()
     ## Usage
     with open(input_path, "rb") as f:
-        num_processes = 4
+        # num_processes = 4
+        print(num_processes)
         boundaries = find_chunk_boundaries(f, num_processes, b"<|endoftext|>")
 
-        # The following is a serial implementation, but you can parallelize this
-        # by sending each start/end pair to a set of processes.
+        word_frequencies = {}
+        results = []
+        chunks = []
+        # Get pieces of the file between the boundaries and pretokenize them
         for start, end in zip(boundaries[:-1], boundaries[1:]):
             f.seek(start)
+            # chunks.append(f.read(end - start).decode("utf-8", errors="ignore"))
             chunk = f.read(end - start).decode("utf-8", errors="ignore")
-            # print(chunk)
-            # Run pre-tokenization on your chunk and store the counts for each pre-token
+            pieces = chunk.split("<|endoftext|>")
 
-            pos = 0;
-            while True:
-                found_at = chunk.find("<|endoftext|>", pos)
-                if found_at != -1:
-                    word_frequencies = pretokenize_chunk(chunk[pos:found_at], word_frequencies)
-                elif len(chunk):
-                    word_frequencies = pretokenize_chunk(chunk[pos:], word_frequencies)
-                    break
-                else:
-                    break
-                # print("\n")
-                # print(chunk[:found_at])
-                pos = found_at + len("<|endoftext|>")
+        # with ProcessPoolExecutor(max_workers=num_processes) as executor:
+        #     args = [(chunk, special_tokens) for chunk in chunks]
+        #     results = list(executor.map(pretokenize_chunk_wrapper, args))
+            for piece in pieces:
+                 # word_frequencies = pretokenize_chunk(piece)
+                 for match in re.finditer(PRE_TOKEN_REGEX, piece):
+                     word = match.group()
+                     word_bytes = tuple(word.encode("utf-8"))
+                     word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
 
+        # for result in results:
+        #     for word_bytes, freq in result.items():
+        #         word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + freq
 
-            vocab, merges = train_bpe_tokenizer(word_frequencies, vocab_size, special_tokens, vocab, merges)
-            # found_at = chunk.find("<|endoftext|>")
-            # for piece in range(chunk.find("<|endoftext|>")):
-            # if found_at != -1:
-            #     piece = chunk[:found_at]
-            #     train_bpe_tokenizer(piece, vocab_size, special_tokens, vocab, merges)
-
-            #     # pre_token
-            #     word_frequencies = {}
-            #     for match in regex.finditer(PRE_TOKEN_REGEX, piece):
-            #         word = match.group()
-            #         word_bytes = tuple(word.encode("utf-8"))
-            #         word_frequencies[word_bytes] = word_frequencies.get(word_bytes,0) + 1
-
-            #     for i, token in enumerate(special_tokens):
-            #         vocab[256 + i] = token.encode("utf-8")
-
-            #     merges = []
-            #     num_merges = vocab_size - len(vocab)
-            
+        vocab, merges = train_bpe_tokenizer(word_frequencies, vocab_size, special_tokens)
 
     # print(vocab)
     return vocab, merges
 
 
-def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[str]
-                        , vocab: dict, merges: list):
-    # Read the corpus
-    # with open(input_path, encoding="utf-8") as f:
-    #     corpus = f.read()
-
-    # corpus = chunk
+def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[str]):
 
     # Initialize vocabulary with all byte values
-    # vocab = {idx: bytes([idx]) for idx in range(256)}
-
-    # Pretokenize: split corpus into "words" using regex
-    # word_frequencies = {}
-    # for match in regex.finditer(PRE_TOKEN_REGEX, corpus):
-    #     word = match.group()
-    #     word_bytes = tuple(word.encode("utf-8"))
-    #     word_frequencies[word_bytes] = word_frequencies.get(word_bytes, 0) + 1
+    vocab = {idx: bytes([idx]) for idx in range(256)}
 
     # Add special tokens to vocabulary
     for i, token in enumerate(special_tokens):
         vocab[256 + i] = token.encode("utf-8")
 
-    # merges = []
+    merges = []
     num_merges = vocab_size - len(vocab)
 
     for _ in range(num_merges):
@@ -154,13 +145,7 @@ def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[
             break
 
         # Find the most frequent pair (tie-break lexicographically)
-        best_pair = max(
-            pair_frequencies.keys(),
-            key=lambda p: (pair_frequencies[p], vocab[p[0]], vocab[p[1]])
-        )
-        # print(best_pair)
-        # print(pair_frequencies.get((32, 97), 0))
-        # print(pair_frequencies.get((32, 115), 0))
+        best_pair = max(pair_frequencies.keys(), key=lambda p: (pair_frequencies[p], vocab[p[0]], vocab[p[1]]))
 
         # Create new token
         new_id = len(vocab)
@@ -186,7 +171,8 @@ def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[
 
 
 if __name__ == "__main__":
-    input_path = "/home/hwl/cs336/assignment1-basics/tests/fixtures/tinystories_sample_5M.txt"
+    input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-train.txt"
+    #input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-valid.txt"
     # input_path = "/home/hwl/cs336/assignment1-basics/tests/fixtures/corpus.en"
     vocab_size = 1000
     special_tokens = ["<|endoftext|>"]
