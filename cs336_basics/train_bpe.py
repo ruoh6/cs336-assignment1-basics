@@ -3,6 +3,8 @@ import regex as re
 from typing import BinaryIO
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import Pool
+from tqdm import tqdm
+import pickle
 
 PRE_TOKEN_REGEX = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
 
@@ -107,7 +109,13 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]):
         #     results = list(executor.map(pretokenize_chunk_wrapper, args))
         with Pool(num_processes) as pool:
             args = [(chunk, special_tokens) for chunk in chunks]
-            results = list(pool.map(pretokenize_chunk_wrapper, args))
+            results = list(
+                tqdm(
+                    pool.imap(pretokenize_chunk_wrapper, args, chunksize=1),
+                    total=len(chunks),
+                    desc="Pretokenizing chunks",
+                )
+            )
             # for piece in pieces:
             #      # word_frequencies = pretokenize_chunk(piece)
             #      for match in re.finditer(PRE_TOKEN_REGEX, piece):
@@ -125,7 +133,7 @@ def train_bpe(input_path: str, vocab_size: int, special_tokens: list[str]):
     return vocab, merges
 
 
-def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[str]):
+def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[str]) -> tuple[dict[int, bytes], list[tuple[bytes, bytes]]]:
 
     # Initialize vocabulary with all byte values
     vocab = {idx: bytes([idx]) for idx in range(256)}
@@ -171,14 +179,117 @@ def train_bpe_tokenizer(word_frequencies, vocab_size: int, special_tokens: list[
             new_word_frequencies[tuple(new_word)] = freq
         word_frequencies = new_word_frequencies
 
+    print("comparing radio:", len(word_frequencies) / len(vocab))
     return vocab, merges
 
 
+def get_pair(word: tuple[int, ...]) -> list[tuple[int, int]]:
+    return [(word[i], word[i + 1]) for i in range(len(word) - 1)]
+
+
+def merge_word(word: tuple[int, ...], pair: tuple[int, int], new_id) -> tuple[int, ...]:
+    new_word = []
+    i = 0
+    while i < len(word):
+        if i < len(word) - 1 and (word[i], word[i + 1]) == pair:
+            new_word.append(new_id)
+            i += 2
+        else:
+            new_word.append(word[i])
+            i += 1
+
+    return tuple[int, ...](new_word)
+
+
+def train_bpe_tokenizer_1(word_frequencies, vocab_size: int, special_tokens: list[str]):
+
+    # Initialize vocabulary with all byte values
+    vocab = {idx: bytes([idx]) for idx in range(256)}
+
+    # Add special tokens to vocabulary
+    for i, token in enumerate(special_tokens):
+        vocab[256 + i] = token.encode("utf-8")
+
+    merges = []
+    num_merges = vocab_size - len(vocab)
+
+    pair_frequencies = {}
+    for word, freq in word_frequencies.items():
+        for i in range(len(word) - 1):
+            pair = (word[i], word[i + 1])
+            pair_frequencies[pair] = pair_frequencies.get(pair, 0) + freq
+
+    for _ in range(num_merges):
+        # Count all adjacent pairs across all words
+        if not pair_frequencies:
+            break
+
+        # Find the most frequent pair (tie-break lexicographically)
+        best_pair = max(pair_frequencies.keys(), key=lambda p: (pair_frequencies[p], vocab[p[0]], vocab[p[1]]))
+
+        # Create new token
+        new_id = len(vocab)
+        vocab[new_id] = vocab[best_pair[0]] + vocab[best_pair[1]]
+        merges.append((vocab[best_pair[0]], vocab[best_pair[1]]))
+
+        new_word_frequencies: dict[tuple[int, ...], int] = {}
+
+        for word, frequency in word_frequencies.items():
+            if best_pair not in get_pair(word):
+                new_word_frequencies[word] = frequency
+
+            else:
+                for pair in get_pair(word):
+                    pair_frequencies[pair] -= frequency
+
+                    if pair_frequencies[pair] == 0:
+                        del pair_frequencies[pair]
+
+            new_word = merge_word(word, best_pair, new_id)
+            new_word_frequencies[new_word] = frequency
+
+            for pair in get_pair(new_word):
+                pair_frequencies[pair] = pair_frequencies.get(pair, 0) + frequency
+
+        word_frequencies = new_word_frequencies
+
+        ##########
+        # Apply merge to all words
+        # new_word_frequencies = {}
+        # for word, freq in word_frequencies.items():
+        #     new_word = []
+        #     i = 0
+        #     while i < len(word):
+        #         if i < len(word) - 1 and (word[i], word[i + 1]) == best_pair:
+        #             new_word.append(new_id)
+        #             i += 2
+        #         else:
+        #             new_word.append(word[i])
+        #             i += 1
+        #     new_word_frequencies[tuple(new_word)] = freq
+        # word_frequencies = new_word_frequencies
+
+    print("comparing radio:", len(word_frequencies) / len(vocab))
+    return vocab, merges
+
 if __name__ == "__main__":
-    input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-train.txt"
-    #input_path = "/home/hwl/cs336/assignment1-basics/data/TinyStoriesV2-GPT4-valid.txt"
-    #input_path = "/home/hwl/cs336/assignment1-basics/tests/fixtures/corpus.en"
+    workdir = "/home/hwl/cs336/assignment1-basics"
+    # input_path = f"{workdir}/data/TinyStoriesV2-GPT4-train.txt"
+    input_path = f"{workdir}/data/TinyStoriesV2-GPT4-valid.txt"
+    # input_path = f"{workdir}/tests/fixtures/corpus.en"
     vocab_size = 1000
     special_tokens = ["<|endoftext|>"]
 
+    print(input_path)
     vocab, merges = train_bpe(input_path, vocab_size, special_tokens)
+    # serialization = Serialization(vocab=vocab, merges=merges)
+
+    with open(f"{workdir}/vocab.pkl", "wb") as f:
+        pickle.dump(vocab, f)
+
+    with open(f"{workdir}/merges.pkl", "wb") as f:
+        pickle.dump(merges, f)
+
+    with open(f"{workdir}/vocab.pkl", "rb") as f:
+        vocab = pickle.load(f)
+        print(vocab)
