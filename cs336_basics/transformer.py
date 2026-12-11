@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from einops import rearrange
+from einops import rearrange,reduce
 from jaxtyping import Float
 from torch import Tensor
 
@@ -39,6 +39,55 @@ class Embedding(nn.Module):
         # 3. return Tensor x D
         return torch.eye(self.weight.shape[0])[token_ids] @ self.weight
 
+class RMSNorm(nn.Module):
+    def __init__(self,
+                 d_model: int,
+                 eps: float = 1e-5,
+                 device: torch.device | None=None,
+                 dtype: torch.dtype | None=None
+        ):
+        super().__init__()
+        self.weight = nn.Parameter(torch.ones(d_model,device=device, dtype=dtype))
+        self.eps = eps
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # For each row data:
+        # 1. compute a sum square row data
+        # 2. devided by d_model
+        # 3. pluse a eps and extract the square root, get rms value
+        # 4. each data devided by rms value
+        in_dtype = x.dtype
+        x = x.to(torch.float32)
+        result = x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + self.eps) * self.weight
+
+        return result.to(in_dtype)
+
+def silu(x: torch.Tensor) -> torch.Tensor:
+    return x * torch.sigmoid(x)
+
+class SwiGLU(nn.Module):
+    def __init__(self,
+                 d_model: int,
+                 d_ff: int,
+                 device: torch.device | None = None,
+                 dtype: torch.dtype | None = None
+        ):
+        super().__init__()
+        self.w1 = Linear(d_ff, d_model, device=device, dtype=dtype)
+        self.w2 = Linear(d_model, d_ff, device=device, dtype=dtype)
+        self.w3 = Linear(d_ff, d_model, device=device, dtype=dtype)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        # silu
+        gate = self.w1(x)
+        gates = silu(gate)
+
+        # glu
+        value = self.w3(x)
+        hidden = gates * value
+        result = self.w2(hidden)
+        return result
+
 
 if __name__ == "__main__":
     linear = Linear(in_features=2, out_features=3)
@@ -55,3 +104,17 @@ if __name__ == "__main__":
     print(embedding.weight)
     output = embedding(input)
     print(output)
+
+    # rmsnorm 
+    print("rmsnorm test")
+    B, S, D = 2, 3, 4
+    x = torch.arange(B * S * D).reshape(B, S, D).float()
+    print(x)
+    rms = RMSNorm(D)
+    result = rms(x)
+    print(result)
+
+    # swiglu
+    swiglu = SwiGLU(d_model=4,d_ff=8)
+    print(swiglu.w1.shape)
+    
