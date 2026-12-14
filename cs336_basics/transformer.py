@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from einops import rearrange,reduce
+from einops import rearrange
 from jaxtyping import Float
 from torch import Tensor
 
@@ -88,6 +88,53 @@ class SwiGLU(nn.Module):
         result = self.w2(hidden)
         return result
 
+def get_cos_sin_cache(theta_base: float, d_k: int, max_seq_len: int, 
+                      device) -> tuple[Float[Tensor, "max_seq_len d_k // 2"], Float[Tensor, "max_seq_len d_k // 2"]]:
+    j = torch.arange(0, d_k // 2, device=device)
+    in_freqs = theta_base ** (-2 * j / d_k)
+    thetas = torch.outer(
+        torch.arange(max_seq_len, device=device),
+        in_freqs
+    )
+    return thetas.cos(), thetas.sin()
+
+
+class RoPE(nn.Module):
+    def __init__(self,
+                 theta: float,
+                 d_k: int,
+                 max_seq_len: int,
+                 device: torch.device | None = None
+        ):
+        super().__init__()
+        # TODO: cos cache and sin cache will have two dimension(max_seq_len x d_k/2)
+        cos, sin = get_cos_sin_cache(theta_base=theta, d_k=d_k, max_seq_len=max_seq_len, device=device)
+        self.register_buffer("cos", cos, False)
+        self.register_buffer("sin", sin, False)
+
+
+    def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
+        in_dtype = x.dtype
+
+        cos = self.cos[token_positions]
+        sin = self.sin[token_positions]
+
+        # TODO: use einops
+        even = x[..., 0::2]
+        odd = x[..., 1::2]
+
+        rotated_even = even * cos - odd * sin
+        rotated_odd = even * sin + odd * cos
+
+        merged = torch.stack([rotated_even, rotated_odd], dim=-1)
+        merged = merged.reshape(x.shape)
+        return merged.to(in_dtype)
+
+
+def softmax(x: Tensor, dim: int):
+    x = x - x.max(dim=dim, keepdim=True).values
+    e = x.exp()
+    return e / e.sum(dim=dim, keepdim=True)
 
 if __name__ == "__main__":
     linear = Linear(in_features=2, out_features=3)
@@ -117,4 +164,4 @@ if __name__ == "__main__":
     # swiglu
     swiglu = SwiGLU(d_model=4,d_ff=8)
     print(swiglu.w1.shape)
-    
+
