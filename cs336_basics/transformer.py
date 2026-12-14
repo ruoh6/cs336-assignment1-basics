@@ -1,6 +1,6 @@
 import torch
 import torch.nn as nn
-from einops import rearrange
+from einops import rearrange,einsum
 from jaxtyping import Float
 from torch import Tensor
 
@@ -17,8 +17,7 @@ class Linear(nn.Module):
         torch.nn.init.trunc_normal_(self.weight)
 
     def forward(self, x: torch.Tensor):
-        # TODO: use einops
-        return x @ self.weight.T
+        return einsum(self.weight, x, "out_features in_features, ... in_features -> ... out_features")
 
 class Embedding(nn.Module):
     def __init__(self,
@@ -135,6 +134,74 @@ def softmax(x: Tensor, dim: int):
     x = x - x.max(dim=dim, keepdim=True).values
     e = x.exp()
     return e / e.sum(dim=dim, keepdim=True)
+
+
+def scaled_dot_product_attention(Q: Tensor, K: Tensor,
+                                 V: Tensor, mask: Tensor | None=None):
+    # 1. dot product to get scores
+    scores = einsum(Q, K, "... q d_k, ... k d_k -> ... q k")
+
+    # 2. scale the scores
+    d_k = Q.shape[-1]
+    scaled_scores = scores / (d_k ** 0.5)
+
+    # if use mask
+    if mask is not None:
+        scaled_scores = scaled_scores.masked_fill(~mask, -float("inf"))
+
+    # 3. normalization
+    weight = softmax(scaled_scores, dim=-1)
+
+    # 4.sum
+    output = einsum(weight, V, "... q k, ... k d_v -> ... q d_v")
+    return output 
+
+class multihead_self_attention(nn.Module):
+    def __init__(self,
+                 d_model: int,
+                 num_heads: int,
+                 theta: float = 10000.0,
+                 max_seq_len: int = 2048,
+                 device: torch.device | None = None,
+                 dtype: torch.dtype | None = None
+        ):
+        super().__init__()
+        self.d_k = d_model // num_heads
+        self.d_model = d_model
+        self.num_heads = num_heads
+        self.q_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.k_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.v_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.o_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+
+        self.rope = RoPE(theta=theta, d_k=self.d_k, max_seq_len=max_seq_len, device=device)
+        causal_mask = torch.triu(torch.ones(max_seq_len, max_seq_len, dtype=torch.bool)).to(device)
+        self.register_buffer("causal_mask", causal_mask)
+
+    def forward(self, x: Tensor, token_position: Tensor | None=None):
+        seq_len = x.size(-2)
+        Q = self.q_proj(x) 
+        K = self.k_proj(x) 
+        V = self.v_proj(x) 
+
+        # ... seq_len x d_k -> ... nums_heads seq_len d_k
+        Q = rearrange(Q, "... seq_len (num_heads d_k) -> ... num_heads seq_len d_k", num_heads=self.num_heads)
+        K = rearrange(K, "... seq_len (num_heads d_k) -> ... num_heads seq_len d_k", num_heads=self.num_heads)
+        V = rearrange(V, "... seq_len (num_heads d_k) -> ... num_heads seq_len d_k", num_heads=self.num_heads)
+
+        if token_position is not None:
+            # apply the RoPE to Q and K
+            Q = self.rope(Q,token_position)
+            K = self.rope(K,token_position)
+
+        mask = self.causal_mask[:seq_len, :seq_len]
+        attn = scaled_dot_product_attention(Q, K, V, mask)
+        # ... nums_heads seq_len d_k -> ... seq_len d_k
+        concat_attn = rearrange(attn, "... num_heads seq_len d_k -> ... seq_len (num_heads d_k)")
+
+        output = self.o_proj(concat_attn)
+        return output
+
 
 if __name__ == "__main__":
     linear = Linear(in_features=2, out_features=3)
