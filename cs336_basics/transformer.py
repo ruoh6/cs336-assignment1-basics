@@ -36,7 +36,7 @@ class Embedding(nn.Module):
         # 1. construct a one-hot matrix
         # 2. one-hot matrxi multiple weight
         # 3. return Tensor x D
-        return torch.eye(self.weight.shape[0])[token_ids] @ self.weight
+        return self.weight[token_ids]
 
 class RMSNorm(nn.Module):
     def __init__(self,
@@ -72,9 +72,9 @@ class SwiGLU(nn.Module):
                  dtype: torch.dtype | None = None
         ):
         super().__init__()
-        self.w1 = Linear(d_ff, d_model, device=device, dtype=dtype)
-        self.w2 = Linear(d_model, d_ff, device=device, dtype=dtype)
-        self.w3 = Linear(d_ff, d_model, device=device, dtype=dtype)
+        self.w1 = Linear(d_model, d_ff, device=device, dtype=dtype)
+        self.w2 = Linear(d_ff, d_model, device=device, dtype=dtype)
+        self.w3 = Linear(d_model, d_ff, device=device, dtype=dtype)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # silu
@@ -108,8 +108,8 @@ class RoPE(nn.Module):
         super().__init__()
         # TODO: cos cache and sin cache will have two dimension(max_seq_len x d_k/2)
         cos, sin = get_cos_sin_cache(theta_base=theta, d_k=d_k, max_seq_len=max_seq_len, device=device)
-        self.register_buffer("cos", cos, False)
-        self.register_buffer("sin", sin, False)
+        self.register_buffer("cos", cos, persistent=False)
+        self.register_buffer("sin", sin, persistent=False)
 
 
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
@@ -172,11 +172,11 @@ class multihead_self_attention(nn.Module):
         self.q_proj = Linear(d_model, d_model, device=device, dtype=dtype)
         self.k_proj = Linear(d_model, d_model, device=device, dtype=dtype)
         self.v_proj = Linear(d_model, d_model, device=device, dtype=dtype)
-        self.o_proj = Linear(d_model, d_model, device=device, dtype=dtype)
+        self.output_proj = Linear(d_model, d_model, device=device, dtype=dtype)
 
         self.rope = RoPE(theta=theta, d_k=self.d_k, max_seq_len=max_seq_len, device=device)
         causal_mask = torch.tril(torch.ones(max_seq_len, max_seq_len, dtype=torch.bool)).to(device)
-        self.register_buffer("causal_mask", causal_mask)
+        self.register_buffer("causal_mask", causal_mask, persistent=False)
 
     def forward(self, x: Tensor, token_position: Tensor | None=None):
         seq_len = x.size(-2)
@@ -199,8 +199,96 @@ class multihead_self_attention(nn.Module):
         # ... nums_heads seq_len d_k -> ... seq_len d_k
         concat_attn = rearrange(attn, "... num_heads seq_len d_k -> ... seq_len (num_heads d_k)")
 
-        output = self.o_proj(concat_attn)
+        output = self.output_proj(concat_attn)
         return output
+
+
+class transformer_block(nn.Module):
+    def __init__(self, d_model: int,
+                 num_heads: int,
+                 d_ff: int,
+                 max_seq_len: int,
+                 theta: float,
+                 device: torch.device | None = None,
+                 dtype: torch.dtype | None = None
+        ):
+        super().__init__()
+        self.ln1 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.attn = multihead_self_attention(d_model, num_heads, 
+                                             theta, max_seq_len, device, dtype)
+        self.ln2 = RMSNorm(d_model, device=device, dtype=dtype)
+        self.ffn = SwiGLU(d_model, d_ff, device, dtype)
+        
+    def forward(self, x: Float[Tensor, " batch sequence_length d_model"],
+                token_position: Tensor | None = None):
+        x_orig = x.clone()
+        # 1. normalization
+        x_ln1 = self.ln1(x)
+        # 2. multihead self attn
+        x_attn = self.attn(x_ln1, token_position=token_position)
+        # 3. residual connection
+        x_res_conn = x_attn + x_orig
+
+        x_orig = x_res_conn.clone()
+        # 4. normalization
+        x_ln2 = self.ln2(x_res_conn)
+        # 5. position wise feed forward
+        x_ffn = self.ffn(x_ln2)
+        # 6. final residual connection
+        output = x_ffn + x_orig
+        return output
+    
+
+class transformer_lm(nn.Module):
+    def __init__(self,
+                 vocab_size: int,
+                 context_length: int,
+                 d_model: int, 
+                 num_layers: int,
+                 num_heads: int,
+                 d_ff: int,
+                 rope_theta: float,
+                 device: torch.device | None = None,
+                 dtype: torch.dtype | None = None
+        ):
+        super().__init__()
+        self.token_embeddings = Embedding(vocab_size, d_model, device=device, dtype=dtype)
+        self.layers = nn.ModuleList(
+            [
+                transformer_block(d_model, num_heads, d_ff,
+                                  max_seq_len=context_length, theta=rope_theta, device=device, dtype=dtype)
+                for _ in range(num_layers)
+            ]
+        )
+
+        self.ln_final = RMSNorm(d_model, device=device, dtype=dtype)
+        self.lm_head = Linear(d_model, vocab_size, device=device, dtype=dtype)
+
+    def forward(self, x: Tensor):
+        # construct token_positions
+        batch_shape = x.shape[:-1]
+        seq_len = x.shape[-1]
+        token_positions = torch.arange(seq_len, device=x.device)
+
+        for _ in range(len(batch_shape)):
+            token_positions = token_positions.unsqueeze(0)
+        token_positions = token_positions.expand(*batch_shape, seq_len)
+
+        # embedding
+        x = self.token_embeddings(x)
+
+        # apply transformer blocks
+        for layer in self.layers:
+            x = layer(x, token_position=token_positions)
+
+        # normalization
+        x = self.ln_final(x)
+
+        # linear
+        logits = self.lm_head(x)
+
+        return logits 
+
 
 
 if __name__ == "__main__":

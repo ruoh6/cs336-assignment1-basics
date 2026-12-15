@@ -12,7 +12,7 @@ from torch import Tensor
 from cs336_basics.train_bpe import train_bpe
 from cs336_basics.tokenizer import tokenizer
 from cs336_basics.transformer import Linear, Embedding, RMSNorm, SwiGLU, RoPE, multihead_self_attention
-from cs336_basics.transformer import softmax, scaled_dot_product_attention 
+from cs336_basics.transformer import softmax, scaled_dot_product_attention, transformer_block, transformer_lm
 
 
 def run_linear(
@@ -158,7 +158,7 @@ def run_multihead_self_attention(
     mhsa.q_proj.weight.data = q_proj_weight
     mhsa.k_proj.weight.data = k_proj_weight
     mhsa.v_proj.weight.data = v_proj_weight
-    mhsa.o_proj.weight.data = o_proj_weight
+    mhsa.output_proj.weight.data = o_proj_weight
     return mhsa(in_features)
     # raise NotImplementedError
 
@@ -204,7 +204,7 @@ def run_multihead_self_attention_with_rope(
     mhsa.q_proj.weight.data = q_proj_weight
     mhsa.k_proj.weight.data = k_proj_weight
     mhsa.v_proj.weight.data = v_proj_weight
-    mhsa.o_proj.weight.data = o_proj_weight
+    mhsa.output_proj.weight.data = o_proj_weight
 
     return mhsa(in_features, token_positions)
 
@@ -305,7 +305,15 @@ def run_transformer_block(
         Float[Tensor, "batch sequence_length d_model"] Tensor with the output of
         running the Transformer block on the input features while using RoPE.
     """
-    raise NotImplementedError
+    tb = transformer_block(d_model, num_heads, d_ff, max_seq_len, theta)
+    tb.load_state_dict(weights, strict=False)
+
+    # TODO: get a token position for RoPE
+    batch_size, seq_len, _ = in_features.shape
+    token_position = torch.arange(seq_len, device=in_features.device).unsqueeze(0).expand(batch_size, -1)
+    print(token_position.shape)
+    return tb(in_features, token_position=token_position)
+    # raise NotImplementedError
 
 
 def run_transformer_lm(
@@ -387,7 +395,11 @@ def run_transformer_lm(
         Float[Tensor, "batch_size sequence_length vocab_size"]: Tensor with the predicted unnormalized
         next-word distribution for each token.
     """
-    raise NotImplementedError
+    transformer = transformer_lm(vocab_size, context_length, d_model,
+                                 num_layers, num_heads, d_ff, rope_theta)
+    transformer.load_state_dict(weights)
+    return transformer(in_indices)
+    # raise NotImplementedError
 
 
 def run_rmsnorm(
