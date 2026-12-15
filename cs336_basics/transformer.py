@@ -152,7 +152,7 @@ def scaled_dot_product_attention(Q: Tensor, K: Tensor,
     # 3. normalization
     weight = softmax(scaled_scores, dim=-1)
 
-    # 4.sum
+    # 4. sum
     output = einsum(weight, V, "... q k, ... k d_v -> ... q d_v")
     return output 
 
@@ -175,7 +175,7 @@ class multihead_self_attention(nn.Module):
         self.o_proj = Linear(d_model, d_model, device=device, dtype=dtype)
 
         self.rope = RoPE(theta=theta, d_k=self.d_k, max_seq_len=max_seq_len, device=device)
-        causal_mask = torch.triu(torch.ones(max_seq_len, max_seq_len, dtype=torch.bool)).to(device)
+        causal_mask = torch.tril(torch.ones(max_seq_len, max_seq_len, dtype=torch.bool)).to(device)
         self.register_buffer("causal_mask", causal_mask)
 
     def forward(self, x: Tensor, token_position: Tensor | None=None):
