@@ -13,6 +13,7 @@ from cs336_basics.train_bpe import train_bpe
 from cs336_basics.tokenizer import tokenizer
 from cs336_basics.transformer import Linear, Embedding, RMSNorm, SwiGLU, RoPE, multihead_self_attention
 from cs336_basics.transformer import softmax, scaled_dot_product_attention, transformer_block, transformer_lm
+from cs336_basics.training import cross_entropy
 
 
 def run_linear(
@@ -496,7 +497,8 @@ def run_cross_entropy(
     Returns:
         Float[Tensor, ""]: The average cross-entropy loss across examples.
     """
-    raise NotImplementedError
+    return cross_entropy(inputs, targets)
+    # raise NotImplementedError
 
 
 def run_gradient_clipping(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float) -> None:
