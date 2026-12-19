@@ -1,3 +1,5 @@
+import os
+import typing
 import torch
 import math
 from collections.abc import Callable, Iterable
@@ -108,3 +110,42 @@ class AdamW(torch.optim.Optimizer):
                 p.data.add_(p.data, alpha=-lr * weight_decay)
 
         return loss
+
+def cosin_lr_schedule(it, max_learning_rate, min_learning_rate, warmup_iters, cosine_cycle_iters):
+    if it < warmup_iters:
+        return (it / warmup_iters) * max_learning_rate
+    elif it <= cosine_cycle_iters:
+        return min_learning_rate + 0.5 * (
+            1 + math.cos((it - warmup_iters) * math.pi / (cosine_cycle_iters - warmup_iters))
+            ) * (max_learning_rate - min_learning_rate)
+    return min_learning_rate 
+
+def clip_gradients(parameters: Iterable[torch.nn.Parameter], max_l2_norm: float):
+    eps = 1e-6
+    grads = [p.grad for p in parameters if p.grad is not None]
+
+    if len(grads) == 0:
+        return torch.tensor(0.0)
+
+    total_norm = torch.norm(torch.stack([torch.norm(g.detach(), 2) for g in grads]), 2)
+
+    if total_norm > max_l2_norm:
+        for g in grads:
+            g.detach().mul_(max_l2_norm / (total_norm + eps))
+
+    return total_norm
+
+def save_checkpoint(model: torch.nn.Module,
+                    optimizer: torch.optim.Optimizer,
+                    iteration: int,
+                    out: str | os.PathLike | typing.BinaryIO | typing.IO[bytes]):
+    torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict(), "iteration": iteration}, out)
+
+def load_checkpoint(src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes],
+                    model: torch.nn.Module,
+                    optimizer: torch.optim.Optimizer):
+    checkpoint = torch.load(src)
+    model.load_state_dict(checkpoint["model"])
+    optimizer.load_state_dict(checkpoint["optimizer"])
+
+    return checkpoint["iteration"]
