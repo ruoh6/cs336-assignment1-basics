@@ -163,6 +163,9 @@ cython_debug/
 *.zip
 
 data/
+tokenized_data/
+checkpoints/
+wandb/
 .vscode
 
 profile/

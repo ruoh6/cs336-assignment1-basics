@@ -14,7 +14,7 @@ class Linear(nn.Module):
         self.weight: Float[Tensor, "out_features in_features"] = nn.Parameter(
             torch.empty((out_features, in_features),device=device, dtype=dtype)
         )
-        torch.nn.init.trunc_normal_(self.weight)
+        torch.nn.init.trunc_normal_(self.weight, mean=0.0, std=0.02, a=-0.04, b=0.04)
 
     def forward(self, x: torch.Tensor):
         return einsum(self.weight, x, "out_features in_features, ... in_features -> ... out_features")
@@ -29,7 +29,7 @@ class Embedding(nn.Module):
         super().__init__()
         self.weight = nn.Parameter(
             torch.empty((num_embeddings, embedding_dim), device=device, dtype=dtype))
-        nn.init.trunc_normal_(self.weight)
+        nn.init.trunc_normal_(self.weight, mean=0.0, std=0.02, a=-0.04, b=0.04)
 
     def forward(self, token_ids: torch.Tensor) -> torch.Tensor:
         # TODO: use einops

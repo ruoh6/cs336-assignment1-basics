@@ -1,9 +1,11 @@
+from __future__ import annotations
+
 import os
 import typing
 import torch
 import math
+import numpy as np
 from collections.abc import Callable, Iterable
-from typing import Optional
 from jaxtyping import Float, Int
 from einops import rearrange, reduce
 from torch import Tensor
@@ -13,8 +15,8 @@ def cross_entropy(inputs: Float[Tensor, " batch_size vocab_size"],
     # 1. find max logits for every token
     # 2. compute LogSumExp
     
-    logits_flat: Float[Tensor, "batch_seq_flat vocab_size"] = rearrange(inputs, "... vocab_size -> (...) vocab_size")
-    targets_flat: Float[Tensor, "batch_seq_flat"] = rearrange(targets, "... -> (...)")
+    logits_flat: Float[Tensor, "batch_seq_flat vocab_size"] = rearrange(inputs, "... vocab_size -> (...) vocab_size").float()
+    targets_flat = rearrange(targets, "... -> (...)")
 
     max_logits: Float[Tensor, "batch_seq_flat 1"] = reduce(
         logits_flat, "batch_seq_flat vocab_size -> batch_seq_flat 1", "max"
@@ -25,7 +27,9 @@ def cross_entropy(inputs: Float[Tensor, " batch_size vocab_size"],
     log_probs: Float[Tensor, "batch_seq_flat vocab_size"] = logits_shifted - log_sum_exp
 
     batch_seq_size = logits_flat.shape[0]
-    targets_log_probs: Float[Tensor, "batch_seq_flat"] = log_probs[torch.arange(batch_seq_size), targets_flat]
+    targets_log_probs = log_probs[
+        torch.arange(batch_seq_size, device=logits_flat.device), targets_flat
+    ]
 
     loss = -targets_log_probs.mean()
 
@@ -38,7 +42,7 @@ class SGC(torch.optim.Optimizer):
         defaults = {"lr": lr}
         super().__init__(params, defaults)
 
-    def step(self, closure: Optional[callable] = None):
+    def step(self, closure: Callable | None = None):
         loss = None if closure is None else closure()
         for group in self.param_groups:
             lr = group["lr"]
@@ -149,3 +153,20 @@ def load_checkpoint(src: str | os.PathLike | typing.BinaryIO | typing.IO[bytes],
     optimizer.load_state_dict(checkpoint["optimizer"])
 
     return checkpoint["iteration"]
+
+def get_batch(x: np.ndarray,
+              batch_size: int,
+              context_length: int,
+              device: torch.device | str):
+    if len(x) <= context_length:
+        raise ValueError(f"Dataset has {len(x)} tokens, must be longer than context_length={context_length}")
+    max_start_index = len(x) - context_length
+    start_indices = np.random.randint(0, max_start_index, size=batch_size)
+
+    inputs = np.stack([x[i : i + context_length] for i in start_indices])
+    inputs = torch.tensor(inputs, dtype=torch.long, device=device)
+
+    targets = np.stack([x[i + 1 : i + context_length + 1] for i in start_indices])
+    targets = torch.tensor(targets, dtype=torch.long, device=device)
+
+    return inputs, targets

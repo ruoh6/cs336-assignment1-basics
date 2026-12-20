@@ -10,10 +10,10 @@ from jaxtyping import Bool, Float, Int
 from torch import Tensor
 
 from cs336_basics.train_bpe import train_bpe
-from cs336_basics.tokenizer import tokenizer
+from cs336_basics.tokenizer import Tokenizer
 from cs336_basics.transformer import Linear, Embedding, RMSNorm, SwiGLU, RoPE, multihead_self_attention
-from cs336_basics.transformer import softmax, scaled_dot_product_attention, transformer_block, transformer_lm
-from cs336_basics.training import cross_entropy, AdamW, cosin_lr_schedule, clip_gradients, save_checkpoint, load_checkpoint
+from cs336_basics.transformer import softmax, scaled_dot_product_attention, transformer_block, transformer_lm, silu
+from cs336_basics.training import cross_entropy, AdamW, cosin_lr_schedule, clip_gradients, save_checkpoint, load_checkpoint, get_batch
 
 
 def run_linear(
@@ -440,7 +440,8 @@ def run_silu(in_features: Float[Tensor, " ..."]) -> Float[Tensor, " ..."]:
         Float[Tensor,"..."]: of with the same shape as `in_features` with the output of applying
         SiLU to each element.
     """
-    raise NotImplementedError
+    return silu(in_features)
+    # raise NotImplementedError
 
 
 def run_get_batch(
@@ -463,7 +464,8 @@ def run_get_batch(
         is the sampled input sequences, and the second tuple item is the corresponding
         language modeling labels.
     """
-    raise NotImplementedError
+    # raise NotImplementedError
+    return get_batch(dataset, batch_size, context_length, device)
 
 
 def run_softmax(in_features: Float[Tensor, " ..."], dim: int) -> Float[Tensor, " ..."]:
@@ -613,7 +615,7 @@ def get_tokenizer(
     Returns:
         A BPE tokenizer that uses the provided vocab, merges, and special tokens.
     """
-    return tokenizer(vocab, merges, special_tokens)
+    return Tokenizer(vocab, merges, special_tokens)
     # raise NotImplementedError
 
 

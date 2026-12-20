@@ -4,7 +4,7 @@ from collections.abc import Iterable, Iterator
 
 PRE_TOKEN_REGEX = r"""'(?:[sdmt]|ll|ve|re)| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"""
 
-class tokenizer:
+class Tokenizer:
     def __init__(
         self, vocab: dict[int, bytes], merges: list[tuple[bytes, bytes]], special_tokens: list[str] | None = None
     ):
@@ -34,6 +34,10 @@ class tokenizer:
                 merged_id = self.inverse_vocab[merged]
                 self.merge_priority[(token1_id, token2_id)] = (priority, merged_id)
 
+        self._byte_token_ids = [self.inverse_vocab[bytes([b])] for b in range(256)]
+        # Pre-token strings repeat heavily; cache their final BPE encoding across calls.
+        self._encoded_pretoken_cache: dict[str, tuple[int, ...]] = {}
+
 
     @classmethod
     def from_files(cls, vocab_filepath: str, merges_filepath: str, special_tokens: list[str] | None = None):
@@ -46,32 +50,39 @@ class tokenizer:
 
 
     def _apply_merge(self, token_sequence):
-        if len(token_sequence) < 1:
+        if len(token_sequence) < 2:
             return token_sequence
 
-        while True:
+        sequence = list(token_sequence)
+        merge_priority = self.merge_priority
+        while len(sequence) >= 2:
             best_pair = None
             best_priority = float("inf")
-            best_pos = -1
 
-            for i in range(len(token_sequence) - 1):
-                pair = (token_sequence[i], token_sequence[i + 1])
-                if pair in self.merge_priority:
-                    priority, _ = self.merge_priority[pair]
-                    if priority < best_priority:
-                        best_priority = priority
-                        best_pair = pair
-                        best_pos = i
+            for i in range(len(sequence) - 1):
+                pair = (sequence[i], sequence[i + 1])
+                merge_info = merge_priority.get(pair)
+                if merge_info is not None and merge_info[0] < best_priority:
+                    best_priority = merge_info[0]
+                    best_pair = pair
 
             if best_pair is None:
                 break
 
-            # Apply merge
-            _, merge_id = self.merge_priority[best_pair]
-            #print("merge_id:", merge_id)
-            token_sequence = token_sequence[:best_pos] + [merge_id] + token_sequence[best_pos + 2 :]
+            _, merged_id = merge_priority[best_pair]
+            first, second = best_pair
+            merged_sequence = []
+            i = 0
+            while i < len(sequence):
+                if i + 1 < len(sequence) and sequence[i] == first and sequence[i + 1] == second:
+                    merged_sequence.append(merged_id)
+                    i += 2
+                else:
+                    merged_sequence.append(sequence[i])
+                    i += 1
+            sequence = merged_sequence
 
-        return token_sequence
+        return sequence
 
 
     def encode(self, text: str) -> list[int]:
@@ -96,14 +107,15 @@ class tokenizer:
 
             else:
                 # Byte encoding
+                cache = self._encoded_pretoken_cache
                 for match in re.finditer(PRE_TOKEN_REGEX, chunk):
                     token = match.group()
-                    tokens = token.encode("utf-8")
-                    byte_token_ids = [self.inverse_vocab[bytes([b])] for b in tokens]
-
-                    # BPE merging
-                    merge_id = self._apply_merge(byte_token_ids)
-                    token_sequence.extend(merge_id)
+                    encoded = cache.get(token)
+                    if encoded is None:
+                        byte_token_ids = [self._byte_token_ids[b] for b in token.encode("utf-8")]
+                        encoded = tuple(self._apply_merge(byte_token_ids))
+                        cache[token] = encoded
+                    token_sequence.extend(encoded)
 
         return token_sequence
 
@@ -151,7 +163,7 @@ if __name__ == "__main__":
     merges_path = f"{workdir}/merges.pkl"
     special_tokens = ["<|endoftext|>"]
 
-    tokenizer_instance = tokenizer.from_files(vocab_path, merges_path, special_tokens)
+    tokenizer_instance = Tokenizer.from_files(vocab_path, merges_path, special_tokens)
     result = tokenizer_instance.encode("This is a test string to encode.")
     print("encode_result:", result)
     decode_result = tokenizer_instance.decode(result)
