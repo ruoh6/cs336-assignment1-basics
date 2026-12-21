@@ -289,6 +289,48 @@ class transformer_lm(nn.Module):
 
         return logits 
 
+    @torch.inference_mode()
+    def generate(self,
+                input_ids: Tensor,
+                max_new_tokens: int,
+                temperature: float = 1.0,
+                top_p: float = 1.0,
+                eos_token_id: int | None = None
+        ):
+        for _ in range(max_new_tokens):
+            # Truncate to context length if needed (sliding window)
+            context_length = self.layers[0].attn.causal_mask.shape[0]
+            if input_ids.shape[1] > context_length:
+                input_ids_cond = input_ids[:, -context_length:]
+            else:
+                input_ids_cond = input_ids
+
+            logits: Float[Tensor, "batch seq_len vocab_size"] = self.forward(input_ids_cond)
+
+            # Logits for the next last position, can we use einops here?
+            next_token_logits: Float[Tensor, "batch vocab_size"] = logits[:, -1, :]
+
+            if temperature == 0:  # Greedy
+                next_tokens = next_token_logits.argmax(dim=-1)
+            else:
+                if temperature != 1.0:
+                    next_token_logits = next_token_logits / temperature
+
+                probs: Float[Tensor, "batch vocab_size"] = torch.softmax(next_token_logits, dim=-1)
+
+                if top_p < 1.0:
+                    next_tokens = self._sample_top_p(probs, top_p)
+                else:
+                    next_tokens = torch.multinomial(probs, num_samples=1).squeeze(-1)
+
+            input_ids = torch.cat([input_ids, next_tokens.unsqueeze(-1)], dim=-1)
+
+            if eos_token_id is not None and (next_tokens == eos_token_id).all():
+                break
+
+        return input_ids
+
+
 
 
 if __name__ == "__main__":
