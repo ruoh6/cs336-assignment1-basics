@@ -166,6 +166,7 @@ data/
 tokenized_data/
 checkpoints/
 wandb/
+results/
 .vscode
 
 profile/

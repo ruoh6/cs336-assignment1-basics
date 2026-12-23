@@ -115,11 +115,17 @@ class RoPE(nn.Module):
     def forward(self, x: torch.Tensor, token_positions: torch.Tensor) -> torch.Tensor:
         in_dtype = x.dtype
 
-        cos = self.cos[token_positions]
+        cos = self.cos[token_positions]  # (T, d_k/2) 或 (B, T, d_k/2)
         sin = self.sin[token_positions]
 
-        # TODO: use einops
-        even = x[..., 0::2]
+        if cos.dim() == 2:
+            cos = cos[None, None, :, :]  # (1, 1, T, d_k/2)
+            sin = sin[None, None, :, :]
+        elif cos.dim() == 3:
+            cos = cos[:, None, :, :]     # (B, 1, T, d_k/2)
+            sin = sin[:, None, :, :]
+
+        even = x[..., 0::2]  # (B, H, T, d_k/2)
         odd = x[..., 1::2]
 
         rotated_even = even * cos - odd * sin
@@ -288,6 +294,20 @@ class transformer_lm(nn.Module):
         logits = self.lm_head(x)
 
         return logits 
+
+    def _sample_top_p(self, probs: Tensor, top_p: float) -> Tensor:
+        """Sample one token per batch row from nucleus (top-p) filtered distribution."""
+        sorted_probs, sorted_indices = torch.sort(probs, descending=True, dim=-1)
+        cumulative_probs = torch.cumsum(sorted_probs, dim=-1)
+
+        # Keep tokens whose cumulative probability before them is <= top_p,
+        # always keeping the most likely token.
+        remove_mask = (cumulative_probs - sorted_probs) > top_p
+        sorted_probs = sorted_probs.masked_fill(remove_mask, 0.0)
+        sorted_probs = sorted_probs / sorted_probs.sum(dim=-1, keepdim=True)
+
+        sampled_indices = torch.multinomial(sorted_probs, num_samples=1)
+        return sorted_indices.gather(-1, sampled_indices).squeeze(-1)
 
     @torch.inference_mode()
     def generate(self,
